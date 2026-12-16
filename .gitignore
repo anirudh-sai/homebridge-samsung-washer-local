@@ -1,0 +1,13 @@
+# Python
+python/venv/
+__pycache__/
+*.pyc
+
+# Certificates & keys — generate your own with python/generate_cert.sh
+python/certs/
+*.pem
+*.key
+*.csr
+
+# Node
+node_modules/

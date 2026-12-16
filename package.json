@@ -1,0 +1,20 @@
+{
+  "name": "homebridge-samsung-washer-local",
+  "displayName": "Samsung Washer (Local)",
+  "version": "0.1.0",
+  "description": "Local (no-cloud) control of a Samsung washer over DTLS-CoAP, via a smartthings-local Python sidecar.",
+  "main": "src/index.js",
+  "engines": {
+    "node": ">=18",
+    "homebridge": ">=1.6.0"
+  },
+  "keywords": [
+    "homebridge-plugin",
+    "samsung",
+    "washer",
+    "local",
+    "smartthings"
+  ],
+  "private": true,
+  "dependencies": {}
+}
