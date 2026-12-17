@@ -227,6 +227,8 @@ class Washer:
             "kids_lock": _g(kids, "x.com.samsung.da.kidsLock"),
             "energy_wh": _g(energy, "x.com.samsung.da.cumulativePower"),
             "energy_unit": _g(energy, "x.com.samsung.da.cumulativeUnit"),
+            # Negative (e.g. -500) means the washer doesn't measure it.
+            "watts": _g(energy, "x.com.samsung.da.instantaneousPower"),
             **self.read_extras(_g(st, "x.com.samsung.da.state")),
             "ts": int(time.time()),
         }

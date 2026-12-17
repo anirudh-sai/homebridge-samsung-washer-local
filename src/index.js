@@ -378,6 +378,8 @@ class SamsungWasherPlatform {
       currency: this.config.currency || '',
       monthSince: m ? m.since : null,
       lifetimeKWh: wh == null ? null : Math.round(wh / 100) / 10,
+      // Live power, when the washer measures it (this firmware sends -500: not measured).
+      watts: (() => { const w = parseFloat(this.state.watts); return isNaN(w) || w < 0 ? null : w; })(),
     };
   }
 
