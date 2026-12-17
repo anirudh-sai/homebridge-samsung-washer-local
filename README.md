@@ -35,7 +35,8 @@ accepts no commands: Drain/Spin goes through the HomeKit switch.
 
 The status also carries what the SmartThings app shows under Service, as far
 as the washer keeps it locally: washes until the next drum clean and the last
-one, lifetime energy and this month's (counted from install; cost with
+one, lifetime energy and this month's (counted from install, or from
+**This month so far** copied once from the SmartThings app; cost with
 **Electricity rate**), lifetime water, and cycles per day for the last 7 days
 with the most used course (the washer keeps no history locally, so these are
 counted by the plugin from install).

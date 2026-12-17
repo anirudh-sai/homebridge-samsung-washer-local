@@ -328,6 +328,18 @@ class SamsungWasherPlatform {
         m.lastWh = wh;
         dirty = true;
       }
+      // "This month so far" from the SmartThings app (the washer keeps no monthly count):
+      // the month counts on from it. Each value entered is applied once, to the month it
+      // was entered in; later months count from their start as usual.
+      const seed = parseFloat(this.config.energyMonthSoFar);
+      if (!isNaN(seed) && seed >= 0 && this.stats.seedApplied !== seed) {
+        const cur = this.stats.month;
+        cur.startWh = wh - seed * 1000;
+        cur.since = new Date(d.getFullYear(), d.getMonth(), 1).getTime();
+        this.stats.seedApplied = seed;
+        dirty = true;
+        this.log.info(`Energy this month set to ${seed} kWh so far (from settings).`);
+      }
     }
     if (dirty) this.saveStats();
   }

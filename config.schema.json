@@ -92,6 +92,11 @@
         "title": "Python 3.11+ to build with",
         "type": "string",
         "description": "Optional. On first start the plugin builds its own Python environment in the Homebridge folder, using the newest Python 3.11+ it finds (also under pyenv)."
+      },
+      "energyMonthSoFar": {
+        "title": "This month so far (kWh)",
+        "type": "number",
+        "description": "Optional, once: the month's energy from the SmartThings app (Service → Energy usage this month). The washer keeps no monthly count, so the plugin counts on from this; it resets itself each new month."
       }
     }
   }
