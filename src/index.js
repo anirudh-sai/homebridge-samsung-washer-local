@@ -577,6 +577,11 @@ class SamsungWasherPlatform {
   }
 
   onState(s) {
+    // This washer parks on the Finish stage with state still "Run" (and 1 min left) once a
+    // cycle is done, rather than reporting "End": count that as done.
+    if (String(s.progress || '').toLowerCase() === 'finish' && RUN_STATES.has(String(s.state || '').toLowerCase())) {
+      s = Object.assign({}, s, { state_raw: s.state, state: 'End', remaining_min: 0 });
+    }
     const prev = this.state;
     this.state = s;
     this.stateAt = Date.now();
