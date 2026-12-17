@@ -3,6 +3,16 @@
   "displayName": "Samsung Washer (Local)",
   "version": "0.4.0",
   "description": "Local (no-cloud) control of a Samsung washer over DTLS-CoAP, via a smartthings-local Python sidecar.",
+  "license": "MIT",
+  "author": "anirudh-sai",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/anirudh-sai/homebridge-samsung-washer-local.git"
+  },
+  "bugs": {
+    "url": "https://github.com/anirudh-sai/homebridge-samsung-washer-local/issues"
+  },
+  "homepage": "https://github.com/anirudh-sai/homebridge-samsung-washer-local#readme",
   "main": "src/index.js",
   "engines": {
     "node": ">=18",
@@ -12,9 +22,17 @@
     "homebridge-plugin",
     "samsung",
     "washer",
+    "washing-machine",
     "local",
     "smartthings"
   ],
-  "private": true,
-  "dependencies": {}
+  "dependencies": {},
+  "files": [
+    "src/",
+    "python/washer_bridge.py",
+    "python/generate_cert.sh",
+    "config.schema.json",
+    "README.md",
+    "LICENSE"
+  ]
 }

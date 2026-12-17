@@ -56,17 +56,10 @@ Drain/Spin, …). Add names for any others under **Course names**.
 
 ## Install
 
-It isn't on npm, so Homebridge UI's plugin search won't find it. Install it
-from GitHub in a terminal on the Homebridge machine (Homebridge UI → ⋮ →
-Terminal works too):
-
-```sh
-npm install -g github:anirudh-sai/homebridge-samsung-washer-local
-```
-
-(Add `sudo` if your global npm folder needs it.) Then restart Homebridge: the
-plugin appears under Plugins with its settings. Set the washer's IP address,
-preferably in its own child bridge.
+In Homebridge UI → **Plugins**, search for **Samsung Washer (Local)** and
+install it; or in a terminal: `npm install -g homebridge-samsung-washer-local`.
+Then restart Homebridge, open the plugin's settings and set the washer's IP
+address, preferably in its own child bridge.
 
 On first start the plugin sets itself up in the Homebridge folder
 (`samsung-washer-local/`), so it survives updates:
@@ -75,7 +68,7 @@ On first start the plugin sets itself up in the Homebridge folder
   3.11+ it finds (PATH, Homebrew, pyenv; or set **Python 3.11+ to build with**);
 - the self-signed client certificate (no network, no Samsung account).
 
-To update, run the same `npm install -g` command and restart Homebridge.
+To update, use Homebridge UI's Update button (or the same `npm install -g` command) and restart Homebridge.
 
 Find the washer's IP in your router's client list (often "Samsung" or
 `DA_WM…`); a DHCP reservation keeps it from changing.
