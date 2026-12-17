@@ -71,6 +71,12 @@
             }
           }
         }
+      },
+      "statusPort": {
+        "title": "Status port (0 = off)",
+        "type": "integer",
+        "default": 8582,
+        "description": "Serves a read-only JSON status (cycle, stage, time left, course) at http://<homebridge host>:<port>/status, for dashboards such as a Stream Deck panel. HomeKit can't carry these values."
       }
     }
   }

@@ -26,6 +26,11 @@ The Running service also carries custom read-only characteristics (state,
 course name, progress stage and %, spin level, remaining minutes) for
 dashboards such as a Stream Deck panel.
 
+HomeKit (and Homebridge UI's API) can't carry the stage, course or progress,
+so the plugin also serves them as read-only JSON at
+`http://<homebridge host>:8582/status` (`statusPort`, 0 turns it off). It
+accepts no commands: Drain/Spin goes through the HomeKit switch.
+
 Course codes are shown by name (Table_02: Cotton, Eco 40-60, Daily Wash,
 Drain/Spin, …). Add names for any others under **Course names**.
 

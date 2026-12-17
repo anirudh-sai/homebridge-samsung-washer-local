@@ -1,6 +1,7 @@
 'use strict';
 
 const path = require('path');
+const http = require('http');
 const { spawn } = require('child_process');
 const readline = require('readline');
 
@@ -82,8 +83,12 @@ class SamsungWasherPlatform {
     this.api.on('didFinishLaunching', () => {
       this.setupAccessory();
       this.startSidecar();
+      this.startStatusServer();
     });
-    this.api.on('shutdown', () => this.stopSidecar());
+    this.api.on('shutdown', () => {
+      this.stopSidecar();
+      if (this.server) this.server.close();
+    });
   }
 
   configureAccessory(accessory) {
@@ -205,6 +210,59 @@ class SamsungWasherPlatform {
     this.send({ cmd: v ? 'resume' : 'pause' });
   }
 
+  // ---- read-only status (for dashboards; HomeKit hides custom values) ----
+  statusJson() {
+    const s = this.state;
+    const st = String(s.state || '').toLowerCase();
+    return {
+      name: this.name,
+      connected: !!this.connected,
+      updated: this.stateAt || 0,
+      state: s.state || null,
+      running: RUN_STATES.has(st),
+      done: DONE_STATES.has(st),
+      stage: s.progress && s.progress !== 'None' ? s.progress : null,
+      stages: Array.isArray(s.supported_progress) ? s.supported_progress.filter((p) => p !== 'None') : [],
+      progressPct: s.progress_pct == null ? null : clampInt(s.progress_pct, 0, 100),
+      remainingMin: s.remaining_min == null ? null : s.remaining_min,
+      course: s.course_name || s.course || null,
+      courseCode: s.course || null,
+      power: s.power || null,
+      remoteControl: !!s.remote_control,
+      spinLevel: s.spin_level || null,
+      waterTemp: s.water_temp || null,
+      rinseCycles: s.rinse_cycles || null,
+      drainRunning: this.drainRunning(),
+      allowWrites: this.opts.allowWrites,
+      services: { drain: `${this.name} Drain/Spin`, running: `${this.name} Running`, done: `${this.name} Done` },
+    };
+  }
+
+  startStatusServer() {
+    const port = this.config.statusPort === 0 ? 0 : (parseInt(this.config.statusPort, 10) || 8582);
+    if (!port) return;
+    this.server = http.createServer((req, res) => {
+      const route = String(req.url || '').split('?')[0].replace(/\/+$/, '');
+      if (req.method === 'OPTIONS') {
+        res.writeHead(204, { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET' });
+        return res.end();
+      }
+      if (req.method !== 'GET' || (route !== '' && route !== '/status')) {
+        res.writeHead(404, { 'Access-Control-Allow-Origin': '*' });
+        return res.end();
+      }
+      res.writeHead(200, {
+        'Content-Type': 'application/json',
+        'Cache-Control': 'no-store',
+        'Access-Control-Allow-Origin': '*',
+      });
+      res.end(JSON.stringify(this.statusJson()));
+    });
+    this.server.on('error', (e) => this.log.warn(`Status server on port ${port}: ${e.message}`));
+    this.server.listen(port, this.config.statusBind || '0.0.0.0',
+      () => this.log.info(`Read-only status at http://<this host>:${port}/status`));
+  }
+
   // ---- sidecar ---------------------------------------------------------
   startSidecar() {
     const args = [
@@ -255,6 +313,7 @@ class SamsungWasherPlatform {
     switch (msg.t) {
       case 'state': return this.onState(msg);
       case 'status':
+        this.connected = !!msg.connected;
         this.log.info(`Washer ${msg.connected ? 'connected' : 'disconnected'}: ${msg.detail}`);
         return;
       case 'ack': {
@@ -271,6 +330,7 @@ class SamsungWasherPlatform {
 
   onState(s) {
     this.state = s;
+    this.stateAt = Date.now();
     const C = hap.Characteristic;
     const sLower = String(s.state || '').toLowerCase();
     const running = RUN_STATES.has(sLower);
