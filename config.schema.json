@@ -2,20 +2,76 @@
   "pluginAlias": "SamsungWasherLocal",
   "pluginType": "platform",
   "singular": true,
-  "headerDisplay": "Local, no-cloud control of a Samsung washer over DTLS-CoAP. Runs a Python sidecar (smartthings-local). Recommended: run in its own child bridge.",
+  "headerDisplay": "Local, no-cloud Samsung washer over DTLS-CoAP (Python sidecar, smartthings-local). Run it in its own child bridge.",
   "schema": {
     "type": "object",
     "properties": {
-      "name": { "title": "Name", "type": "string", "default": "Washer", "required": true },
-      "host": { "title": "Washer IP address", "type": "string", "format": "ipv4", "required": true },
-      "model": { "title": "Model (shown in Home)", "type": "string", "default": "WW70T502" },
-      "port": { "title": "Secure port (0 = auto-discover)", "type": "integer", "default": 0 },
-      "certDir": { "title": "Certificate directory", "type": "string", "description": "Folder with client_fullchain.pem and client.key. Defaults to the plugin's python/certs." },
-      "python": { "title": "Python executable", "type": "string", "description": "Defaults to the plugin's bundled venv." },
-      "idleInterval": { "title": "Idle poll interval (s)", "type": "integer", "default": 30 },
-      "runInterval": { "title": "Running poll interval (s)", "type": "integer", "default": 5 },
-      "allowWrites": { "title": "Allow commands (pause / spin / auto drain-spin)", "type": "boolean", "default": false, "description": "Leave OFF until a command has been confirmed to work on this washer. Requires Remote Control enabled at the appliance." },
-      "autoSpinMinutes": { "title": "Auto drain/spin delay (min)", "type": "integer", "default": 10 }
+      "name": {
+        "title": "Name",
+        "type": "string",
+        "default": "Washer",
+        "required": true
+      },
+      "host": {
+        "title": "Washer IP address",
+        "type": "string",
+        "format": "ipv4",
+        "required": true
+      },
+      "model": {
+        "title": "Model (shown in Home)",
+        "type": "string",
+        "default": "WW70T502"
+      },
+      "port": {
+        "title": "Secure port (0 = auto-discover)",
+        "type": "integer",
+        "default": 0
+      },
+      "certDir": {
+        "title": "Certificate directory",
+        "type": "string",
+        "description": "Folder with client_fullchain.pem and client.key. Defaults to the plugin's python/certs."
+      },
+      "python": {
+        "title": "Python executable",
+        "type": "string",
+        "description": "Defaults to the plugin's bundled venv."
+      },
+      "idleInterval": {
+        "title": "Idle poll interval (s)",
+        "type": "integer",
+        "default": 30
+      },
+      "runInterval": {
+        "title": "Running poll interval (s)",
+        "type": "integer",
+        "default": 5
+      },
+      "allowWrites": {
+        "title": "Allow commands (Drain/Spin, pause/resume)",
+        "type": "boolean",
+        "default": false,
+        "description": "Off by default. Commands are only sent while Remote Control (Smart Control) is on at the washer, and Drain/Spin only when no cycle is running."
+      },
+      "courseNames": {
+        "title": "Course names",
+        "type": "array",
+        "description": "Optional: name courses the built-in list doesn't know. Code is the hex code after _Course_ (e.g. 34).",
+        "items": {
+          "type": "object",
+          "properties": {
+            "code": {
+              "title": "Code",
+              "type": "string"
+            },
+            "name": {
+              "title": "Name",
+              "type": "string"
+            }
+          }
+        }
+      }
     }
   }
 }

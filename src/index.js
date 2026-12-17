@@ -35,9 +35,8 @@ function defineCustom(Characteristic) {
     }),
     SpinLevel: make('Washer Spin', 'b9a1e6c0-0005-4a10-9b00-7f3a1b2c0005', F.STRING),
     RemainingMin: make('Washer Remaining Min', 'b9a1e6c0-0006-4a10-9b00-7f3a1b2c0006', F.UINT16, {
-      unit: hap.Units.SECONDS, minValue: 0, maxValue: 1440, minStep: 1,
+      minValue: 0, maxValue: 1440, minStep: 1,
     }),
-    AutoSpinArmed: make('Auto Spin Armed', 'b9a1e6c0-0007-4a10-9b00-7f3a1b2c0007', F.STRING),
   };
 }
 
@@ -67,14 +66,11 @@ class SamsungWasherPlatform {
       port: this.config.port || 0,
       python: this.config.python || path.join(this.pyDir, 'venv', 'bin', 'python'),
       allowWrites: !!this.config.allowWrites,
-      autoSpinMinutes: this.config.autoSpinMinutes || 10,
     };
 
     this.Custom = defineCustom(hap.Characteristic);
     this.accessories = [];
     this.state = {};           // latest sidecar state
-    this.autoSpinEnabled = false; // the "Auto Drain/Spin" switch
-    this.autoSpinTimer = null;
     this.cmdId = 0;
     this.pending = new Map();
 
@@ -133,11 +129,15 @@ class SamsungWasherPlatform {
     this.svcRC.getCharacteristic(Characteristic.OccupancyDetected)
       .onGet(() => (this.state.remote_control ? 1 : 0));
 
-    // Auto Drain/Spin arm switch (local state; no washer command to toggle)
-    this.svcAutoSpin = svc(Service.Switch, 'autospin', `${this.name} Auto Drain/Spin`);
-    this.svcAutoSpin.getCharacteristic(Characteristic.On)
-      .onGet(() => this.autoSpinEnabled)
-      .onSet((v) => { this.autoSpinEnabled = !!v; this.log.info(`Auto Drain/Spin ${v ? 'armed' : 'off'}`); });
+    // Drain/Spin: turning it on starts the Drain/Spin course (only with
+    // allowWrites, Remote Control on and no cycle running). It reads on while
+    // that course runs. No timer here: automate it from HomeKit if wanted.
+    const oldAuto = acc.getServiceById(Service.Switch, 'autospin');
+    if (oldAuto) acc.removeService(oldAuto);
+    this.svcDrain = svc(Service.Switch, 'drain', `${this.name} Drain/Spin`);
+    this.svcDrain.getCharacteristic(Characteristic.On)
+      .onGet(() => this.drainRunning())
+      .onSet((v) => this.onDrainSet(v));
 
     // Time remaining (valve shows RemainingDuration while running)
     this.svcTime = svc(Service.Valve, 'time', `${this.name} Time Remaining`);
@@ -154,7 +154,34 @@ class SamsungWasherPlatform {
     this.addCustom(this.svcRunning);
   }
 
+  drainRunning() {
+    const s = this.state;
+    return RUN_STATES.has(String(s.state || '').toLowerCase()) && /_Course_28$/i.test(String(s.course || ''));
+  }
+
+  onDrainSet(v) {
+    const C = hap.Characteristic;
+    const revert = (why) => {
+      if (why) this.log.warn(`Drain/Spin not started: ${why}`);
+      setTimeout(() => this.svcDrain.updateCharacteristic(C.On, this.drainRunning()), 300);
+    };
+    if (!v) return revert(); // the washer stops a course itself; nothing to send
+    if (this.drainRunning()) return;
+    if (!this.opts.allowWrites) return revert('commands are off (allowWrites)');
+    if (!this.state.remote_control) return revert('Remote Control is off on the washer');
+    if (RUN_STATES.has(String(this.state.state || '').toLowerCase())) return revert('a cycle is running');
+    this.log.info('Drain/Spin: sending to washer');
+    const id = this.send({ cmd: 'spin' });
+    if (id < 0) return revert('washer connection not ready');
+    this.pending.set(id, (ok, detail) => {
+      if (!ok) revert(detail);
+      this.send({ cmd: 'refresh' });
+    });
+  }
+
   addCustom(svc) {
+    const stale = svc.characteristics.find((c) => c.UUID === 'b9a1e6c0-0007-4a10-9b00-7f3a1b2c0007');
+    if (stale) svc.removeCharacteristic(stale);
     for (const key of Object.keys(this.Custom)) {
       if (!svc.testCharacteristic(this.Custom[key])) {
         svc.addCharacteristic(this.Custom[key]);
@@ -190,6 +217,11 @@ class SamsungWasherPlatform {
     ];
     if (this.opts.port) args.push('--port', String(this.opts.port));
     if (this.opts.allowWrites) args.push('--allow-writes');
+    const names = {};
+    for (const e of Array.isArray(this.config.courseNames) ? this.config.courseNames : []) {
+      if (e && e.code && e.name) names[String(e.code).trim()] = String(e.name);
+    }
+    if (Object.keys(names).length) args.push('--course-names', JSON.stringify(names));
 
     this.log.info(`Starting washer sidecar: ${this.opts.python} ${args.join(' ')}`);
     const child = spawn(this.opts.python, args, { stdio: ['pipe', 'pipe', 'pipe'] });
@@ -225,9 +257,12 @@ class SamsungWasherPlatform {
       case 'status':
         this.log.info(`Washer ${msg.connected ? 'connected' : 'disconnected'}: ${msg.detail}`);
         return;
-      case 'ack':
+      case 'ack': {
         this.log.info(`Command ${msg.id}: ${msg.ok ? 'ok' : 'failed'} (${msg.detail})`);
+        const cb = this.pending.get(msg.id);
+        if (cb) { this.pending.delete(msg.id); cb(msg.ok, msg.detail); }
         return;
+      }
       case 'log':
         this.log[msg.level === 'warn' ? 'warn' : 'info'](`[py] ${msg.msg}`);
         return;
@@ -235,7 +270,6 @@ class SamsungWasherPlatform {
   }
 
   onState(s) {
-    const prev = this.state;
     this.state = s;
     const C = hap.Characteristic;
     const sLower = String(s.state || '').toLowerCase();
@@ -250,53 +284,12 @@ class SamsungWasherPlatform {
 
     // custom
     this.svcRunning.updateCharacteristic(this.Custom.CycleState, s.state || 'unknown');
-    this.svcRunning.updateCharacteristic(this.Custom.CycleName, s.course || '');
+    this.svcRunning.updateCharacteristic(this.Custom.CycleName, s.course_name || s.course || '');
     this.svcRunning.updateCharacteristic(this.Custom.Progress, s.progress || '');
     this.svcRunning.updateCharacteristic(this.Custom.ProgressPct, clampInt(s.progress_pct, 0, 100));
     this.svcRunning.updateCharacteristic(this.Custom.SpinLevel, String(s.spin_level || ''));
     this.svcRunning.updateCharacteristic(this.Custom.RemainingMin, clampInt(s.remaining_min, 0, 1440));
-    this.svcRunning.updateCharacteristic(this.Custom.AutoSpinArmed,
-      this.autoSpinTimer ? 'counting' : (this.autoSpinEnabled ? 'armed' : 'off'));
-
-    this.handleAutoSpin(prev, s);
-  }
-
-  // ---- auto drain/spin -------------------------------------------------
-  handleAutoSpin(prev, s) {
-    const was = String(prev.state || '').toLowerCase();
-    const now = String(s.state || '').toLowerCase();
-    const justFinished = !DONE_STATES.has(was) && DONE_STATES.has(now);
-    const leftDone = DONE_STATES.has(was) && !DONE_STATES.has(now);
-
-    if (justFinished && this.autoSpinEnabled && !this.autoSpinTimer) {
-      const mins = this.opts.autoSpinMinutes;
-      this.log.info(`Cycle finished; auto drain/spin in ${mins} min (if still powered on).`);
-      this.autoSpinTimer = setTimeout(() => this.fireAutoSpin(), mins * 60 * 1000);
-    }
-    if (leftDone && this.autoSpinTimer) {
-      this.log.info('Washer left the finished state; cancelling auto drain/spin.');
-      clearTimeout(this.autoSpinTimer);
-      this.autoSpinTimer = null;
-    }
-  }
-
-  fireAutoSpin() {
-    this.autoSpinTimer = null;
-    const s = this.state;
-    if (String(s.power || '').toLowerCase() === 'off') {
-      this.log.warn('Auto drain/spin skipped: washer is powered off.');
-      return;
-    }
-    if (!DONE_STATES.has(String(s.state || '').toLowerCase())) {
-      this.log.info('Auto drain/spin skipped: washer no longer in finished state.');
-      return;
-    }
-    if (!this.opts.allowWrites) {
-      this.log.warn('Auto drain/spin due, but writes are disabled (read-only build).');
-      return;
-    }
-    this.log.info('Auto drain/spin: sending spin command.');
-    this.send({ cmd: 'spin' });
+    this.svcDrain.updateCharacteristic(C.On, this.drainRunning());
   }
 }
 

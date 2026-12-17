@@ -12,26 +12,33 @@ resource hrefs are read by known path (see `python/washer_bridge.py`).
 
 ## What it exposes in Home
 
-- **Running** (switch) — on while a cycle runs. Off = pause (only when `allowWrites`).
-- **Done** (contact sensor) — "open" when a cycle finishes; enable notifications on it.
-- **Remote Control** (occupancy sensor) — on when the washer will accept commands.
-- **Auto Drain/Spin** (switch) — arm the post-cycle auto spin (local toggle).
+- **Running** (switch) — on while a cycle runs. Off = pause (only with `allowWrites`).
+- **Done** (contact sensor) — "open" when a cycle finishes; turn on notifications for it.
+- **Remote Control** (occupancy sensor) — on while the washer accepts commands.
+- **Drain/Spin** (switch) — turning it on starts the Drain/Spin course; it reads
+  on while that course runs. Sent only with `allowWrites`, Remote Control on,
+  and no cycle running. The plugin runs no timers of its own — if you want a
+  drain after a cycle, build it as a HomeKit automation (e.g. when Done opens,
+  wait, then turn on Drain/Spin).
 - **Time Remaining** (valve) — remaining duration while running.
 
-The Running service also carries custom read-only characteristics (cycle state,
-course, progress %, spin level, remaining minutes) for the Stream Deck panel.
+The Running service also carries custom read-only characteristics (state,
+course name, progress stage and %, spin level, remaining minutes) for
+dashboards such as a Stream Deck panel.
+
+Course codes are shown by name (Table_02: Cotton, Eco 40-60, Daily Wash,
+Drain/Spin, …). Add names for any others under **Course names**.
 
 ## Status / limitations
 
-- **Read path: working** and tested in isolation.
-- **No door sensor.** This firmware exposes no door/lock resource, so the auto
-  drain/spin uses a plain timer (`autoSpinMinutes`, default 10) after the cycle
-  ends — it fires if the washer is still powered on and no new cycle started.
-- **Commands are gated.** `allowWrites` defaults to **false**. The washer only
-  accepts commands while **Remote Control / Smart Control** is enabled at the
-  panel (door closed), and it may switch itself off after a cycle ends or a
-  power cut. The exact write surface for "drain/spin" on this unit is still to
-  be confirmed. Keep writes off until verified on your machine.
+- **Readings: working** on a WW70T502 (state, stage, time left, course,
+  temperature, spin, Remote Control).
+- **No door sensor.** This firmware reports no door/lock state.
+- **Commands are off by default** (`allowWrites: false`). The washer accepts
+  them only while Remote Control / Smart Control is on. Drain/Spin selects
+  course `_Course_28` then starts it, and only reports success once the washer
+  reads back as running that course; it has not yet been confirmed on every
+  unit, so test it once with the door closed before relying on it.
 
 ## Install
 

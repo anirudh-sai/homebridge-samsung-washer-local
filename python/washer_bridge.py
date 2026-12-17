@@ -14,7 +14,7 @@ Protocol (stdout), one compact JSON object per line:
 Commands (stdin), one JSON object per line:
   {"id":1,"cmd":"refresh"}                    force an immediate poll+emit
   {"id":2,"cmd":"spin"}                       start a drain/spin course
-  {"id":3,"cmd":"pause"} / {"cmd":"resume"} / {"cmd":"stop"}
+  {"id":3,"cmd":"pause"} / {"cmd":"resume"}
 
 Writes are GATED: they are only attempted when the washer currently reports
 remoteControlEnabled == true. Otherwise the command is acked ok:false with
@@ -46,6 +46,40 @@ R_ENERGY = ["energy", "consumption", "vs", "0"]
 R_KIDS = ["kidslock", "vs", "0"]
 R_ALARMS = ["alarms", "vs", "0"]
 
+# Course names for Table_02 washers, from LocalThings' washer_cycle_table_02
+# (mbillow/localthings, MIT). 0x34 confirmed on a WW70T502 as Daily Wash.
+# A code not listed is shown as "Course <code>".
+COURSE_NAMES = {
+    "Table_02": {
+        0x1B: "Cotton", 0x1C: "Eco 40-60", 0x1D: "Super Speed",
+        0x1E: "15' Quick Wash", 0x20: "Hygiene Steam", 0x21: "Colors",
+        0x22: "Wool", 0x23: "Outdoor", 0x24: "Bedding", 0x25: "Synthetics",
+        0x26: "Delicates", 0x27: "Rinse+Spin", 0x28: "Drain/Spin",
+        0x29: "Drum Clean+", 0x2D: "Silent Wash", 0x2E: "Baby Care",
+        0x2F: "Activewear", 0x30: "Cloudy Day", 0x32: "Shirts",
+        0x33: "Towels", 0x34: "Daily Wash", 0x66: "Denim",
+        0x8F: "Intense Cold", 0x96: "Less Microfiber",
+    },
+}
+DRAIN_SPIN_CODE = 0x28
+
+
+def course_name(mode, overrides=None):
+    """'Table_02_Course_34' -> 'Daily Wash'. Overrides (by full mode string
+    or by hex code like '34') win over the built-in table."""
+    if not isinstance(mode, str) or "_Course_" not in mode:
+        return mode or ""
+    table, _, code_str = mode.partition("_Course_")
+    overrides = overrides or {}
+    for k in (mode, code_str, code_str.upper(), code_str.lower()):
+        if k in overrides:
+            return overrides[k]
+    try:
+        code = int(code_str, 16)
+    except ValueError:
+        return mode
+    return COURSE_NAMES.get(table, {}).get(code, f"Course {code_str}")
+
 
 def emit(obj):
     sys.stdout.write(json.dumps(obj, separators=(",", ":")) + "\n")
@@ -75,7 +109,8 @@ def hhmmss_to_min(s):
 
 
 class Washer:
-    def __init__(self, host, cert, key, port=None):
+    def __init__(self, host, cert, key, port=None, course_overrides=None):
+        self.course_overrides = course_overrides or {}
         self.host = host
         self.cert = cert
         self.key = key
@@ -146,19 +181,25 @@ class Washer:
             "remote_control": rc_raw == "true",
             "course": _g(course, "x.com.samsung.da.st.washerMode"),
             "course_table": _g(course, "x.com.samsung.da.st.courseTable"),
+            "course_name": course_name(_g(course, "x.com.samsung.da.st.washerMode"),
+                                       self.course_overrides),
             "spin_level": _g(wash, "x.com.samsung.da.spinLevel"),
             "supported_spin": _g(wash, "x.com.samsung.da.supportedSpinLevel"),
             "water_temp": _g(wash, "x.com.samsung.da.waterTemperature"),
             "rinse_cycles": _g(wash, "x.com.samsung.da.rinseCycles"),
             "kids_lock": _g(kids, "x.com.samsung.da.kidsLock"),
             "energy_wh": _g(energy, "x.com.samsung.da.cumulativePower"),
-            "watts": _g(energy, "x.com.samsung.da.instantaneousPower"),
             "ts": int(time.time()),
         }
 
 
 def running_state(s):
     return str(s or "").lower() in ("run", "running", "active")
+
+
+def _changed(code):
+    # CoAP 2.01 Created .. 2.05 Content (65..69) all mean the write landed.
+    return code in (65, 66, 67, 68, 69)
 
 
 def handle_command(w, cmd, last_state):
@@ -169,17 +210,31 @@ def handle_command(w, cmd, last_state):
     if not last_state or not last_state.get("remote_control"):
         return False, "remote_control_off"
 
-    # NOTE: write surfaces below mirror smartthings-local's samples but have
-    # NOT yet been confirmed against this unit. Guarded by remote_control and
-    # by an explicit --allow-writes flag on the process.
-    if name in ("pause", "resume", "stop"):
-        want = {"pause": "Pause", "resume": "Run", "stop": "Stop"}[name]
+    if name in ("pause", "resume"):
+        want = {"pause": "Pause", "resume": "Run"}[name]
         code, _ = w.post(R_STATE, {"x.com.samsung.da.state": want})
-        return (200 <= 0) or str(code).startswith("6") or code in (68, 69, 196), f"state->{want} code={code}"
+        return _changed(code), f"state->{want} code={code}"
+
     if name == "spin":
-        # Placeholder: set a spin/drain course then start. Exact course code
-        # for this unit to be confirmed during the remote-control test.
-        return False, "spin_not_yet_calibrated"
+        # Select the Drain/Spin course, start it, then read back to confirm.
+        if running_state(last_state.get("state")):
+            return False, "cycle_running"
+        table = last_state.get("course_table") or "Table_02"
+        if table not in COURSE_NAMES:
+            return False, f"unknown_course_table:{table}"
+        mode = f"{table}_Course_{DRAIN_SPIN_CODE:02X}"
+        code1, _ = w.post(R_COURSE, {"x.com.samsung.da.st.washerMode": mode})
+        if not _changed(code1):
+            return False, f"course_select_refused code={code1}"
+        time.sleep(1.5)
+        code2, _ = w.post(R_STATE, {"x.com.samsung.da.state": "Run"})
+        if not _changed(code2):
+            return False, f"start_refused code={code2}"
+        time.sleep(4)
+        now = w.read_all()
+        if now.get("course") == mode and running_state(now.get("state")):
+            return True, "drain_spin_started"
+        return False, f"not_confirmed course={now.get('course')} state={now.get('state')}"
     return False, f"unknown_cmd:{name}"
 
 
@@ -203,9 +258,16 @@ def main():
     ap.add_argument("--idle-interval", type=float, default=30.0)
     ap.add_argument("--run-interval", type=float, default=5.0)
     ap.add_argument("--allow-writes", action="store_true")
+    ap.add_argument("--course-names", default="{}",
+                    help="JSON map of course code (e.g. '34') or mode to name")
     args = ap.parse_args()
 
-    w = Washer(args.host, args.cert, args.key, port=args.port or None)
+    try:
+        overrides = json.loads(args.course_names) or {}
+    except Exception:
+        overrides = {}
+    w = Washer(args.host, args.cert, args.key, port=args.port or None,
+               course_overrides=overrides)
     cmd_queue = []
     threading.Thread(target=stdin_thread, args=(cmd_queue,), daemon=True).start()
 
@@ -234,7 +296,8 @@ def main():
 
             state = w.read_all()
             last_state = state
-            payload = json.dumps(state, separators=(",", ":"))
+            payload = json.dumps({k: v for k, v in state.items() if k != "ts"},
+                                 separators=(",", ":"))
             if force or payload != last_emit:
                 emit(state)
                 last_emit = payload
