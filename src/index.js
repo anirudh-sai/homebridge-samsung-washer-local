@@ -309,13 +309,40 @@ class SamsungWasherPlatform {
     let dirty = false;
     const was = String(prev.state || '').toLowerCase();
     const now = String(s.state || '').toLowerCase();
+    const whNow = this.energyWh(s);
+    // A cycle starting: the energy counter now, for the cycle's energy at its end.
+    if (!RUN_STATES.has(was) && was !== 'pause' && RUN_STATES.has(now) && whNow != null) {
+      this.stats.cycleStartWh = whNow;
+      dirty = true;
+    }
     if ((RUN_STATES.has(was) || was === 'pause') && DONE_STATES.has(now)) {
-      this.stats.cycles.push({ end: Date.now(), course: s.course_name || s.course || '' });
+      const used = whNow != null && this.stats.cycleStartWh != null ? whNow - this.stats.cycleStartWh : null;
+      this.stats.cycles.push({ end: Date.now(), course: s.course_name || s.course || '', wh: used });
+      this.stats.cycleStartWh = null;
       this.stats.cycles = this.stats.cycles.slice(-500);
       dirty = true;
     }
     const wh = this.energyWh(s);
     if (wh != null) {
+      // Hourly and daily energy, as the SmartThings app charts it: each rise of the
+      // washer's lifetime counter (0.1 kWh steps) goes to the hour and day it was seen in.
+      const last = this.stats.lastWhSeen;
+      if (last != null && wh > last && wh - last < 20000) {
+        const t = new Date();
+        const pad = (n) => String(n).padStart(2, '0');
+        const day = `${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())}`;
+        const hour = `${day}T${pad(t.getHours())}`;
+        const hours = (this.stats.hours = this.stats.hours || {});
+        const days = (this.stats.days = this.stats.days || {});
+        hours[hour] = (hours[hour] || 0) + (wh - last);
+        days[day] = (days[day] || 0) + (wh - last);
+        for (const k of Object.keys(hours).sort().slice(0, -72)) delete hours[k];
+        for (const k of Object.keys(days).sort().slice(0, -62)) delete days[k];
+      }
+      if (last !== wh) {
+        this.stats.lastWhSeen = wh;
+        dirty = true;
+      }
       const d = new Date();
       const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
       const m = this.stats.month;
@@ -390,8 +417,39 @@ class SamsungWasherPlatform {
       currency: this.config.currency || '',
       monthSince: m ? m.since : null,
       lifetimeKWh: wh == null ? null : Math.round(wh / 100) / 10,
+      ...this.energyHistory(),
       // Live power, when the washer measures it (this firmware sends -500: not measured).
       watts: (() => { const w = parseFloat(this.state.watts); return isNaN(w) || w < 0 ? null : w; })(),
+    };
+  }
+
+  /** Today's and this hour's energy, the last 24 hours and 14 days (Wh), the last wash's. */
+  energyHistory() {
+    const pad = (n) => String(n).padStart(2, '0');
+    const dayKey = (t) => `${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())}`;
+    const hours = this.stats.hours || {};
+    const days = this.stats.days || {};
+    const now = new Date();
+    const hourly = [];
+    for (let i = 23; i >= 0; i--) {
+      const t = new Date(now.getTime() - i * 3600000);
+      const k = `${dayKey(t)}T${pad(t.getHours())}`;
+      hourly.push({ hour: k, wh: hours[k] || 0 });
+    }
+    const daily = [];
+    for (let i = 13; i >= 0; i--) {
+      const t = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
+      daily.push({ day: dayKey(t), wh: days[dayKey(t)] || 0 });
+    }
+    const lastWash = [...this.stats.cycles].reverse().find((c) => c.wh != null);
+    const kwh = (wh) => Math.round(wh / 100) / 10;
+    return {
+      todayKWh: kwh(days[dayKey(now)] || 0),
+      thisHourKWh: kwh(hourly[23].wh),
+      lastWashKWh: lastWash ? kwh(lastWash.wh) : null,
+      lastWashCourse: lastWash ? lastWash.course : null,
+      hourly,
+      daily,
     };
   }
 

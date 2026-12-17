@@ -1,7 +1,7 @@
 {
   "name": "homebridge-samsung-washer-local",
   "displayName": "Samsung Washer (Local)",
-  "version": "0.4.3",
+  "version": "0.4.4",
   "description": "Local (no-cloud) control of a Samsung washer over DTLS-CoAP, via a smartthings-local Python sidecar.",
   "license": "MIT",
   "author": "anirudh-sai",
