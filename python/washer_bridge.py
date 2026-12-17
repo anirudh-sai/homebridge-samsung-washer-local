@@ -45,6 +45,10 @@ R_COURSE = ["st", "washercourse", "vs", "0"]
 R_ENERGY = ["energy", "consumption", "vs", "0"]
 R_KIDS = ["kidslock", "vs", "0"]
 R_ALARMS = ["alarms", "vs", "0"]
+R_WATER = ["water", "consumption", "vs", "0"]
+# Large (supportedOptions); holds the drum-clean counter, read every few minutes.
+R_OPTIONS = ["course", "vs", "0"]
+EXTRAS_MAX_AGE = 300.0
 
 # Course names for Table_02 washers, from LocalThings' washer_cycle_table_02
 # (mbillow/localthings, MIT). 0x34 confirmed on a WW70T502 as Daily Wash.
@@ -117,6 +121,39 @@ class Washer:
         self.port = port
         self.sess = None
         self.lock = threading.Lock()
+        self.extras = {}
+        self.extras_at = 0.0
+        self.extras_state = None
+
+    def read_extras(self, state):
+        """Drum-clean counter and lifetime water: re-read every few minutes, and when
+        the cycle state changes (a cycle ending moves the counter)."""
+        now = time.time()
+        if self.extras and now - self.extras_at < EXTRAS_MAX_AGE and state == self.extras_state:
+            return self.extras
+        opts = {}
+        for o in (self.get(R_OPTIONS)[1] or {}).get("x.com.samsung.da.options", []) or []:
+            if isinstance(o, str):
+                k, _, v = o.partition("_")
+                opts[k] = v
+
+        def num(v):
+            try:
+                return int(v)
+            except (TypeError, ValueError):
+                return None
+
+        water = (self.get(R_WATER)[1] or {}).get("x.com.samsung.da.cumulativeWater")
+        log_ = [d for d in (opts.get("DrumCleanLog") or "").split("|") if d]
+        self.extras = {
+            "washes_since_drum_clean": num(opts.get("WashingTimes")),
+            "drum_clean_every": num(opts.get("DrumCleanProposal")),
+            "last_drum_clean": log_[-1] if log_ else None,
+            "water_total": num(water),
+        }
+        self.extras_at = now
+        self.extras_state = state
+        return self.extras
 
     def _discover_port(self):
         if self.port:
@@ -189,6 +226,8 @@ class Washer:
             "rinse_cycles": _g(wash, "x.com.samsung.da.rinseCycles"),
             "kids_lock": _g(kids, "x.com.samsung.da.kidsLock"),
             "energy_wh": _g(energy, "x.com.samsung.da.cumulativePower"),
+            "energy_unit": _g(energy, "x.com.samsung.da.cumulativeUnit"),
+            **self.read_extras(_g(st, "x.com.samsung.da.state")),
             "ts": int(time.time()),
         }
 

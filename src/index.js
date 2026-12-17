@@ -2,7 +2,9 @@
 
 const path = require('path');
 const http = require('http');
-const { spawn } = require('child_process');
+const fs = require('fs');
+const os = require('os');
+const { spawn, execFile } = require('child_process');
 const readline = require('readline');
 
 const PLUGIN_NAME = 'homebridge-samsung-washer-local';
@@ -58,16 +60,21 @@ class SamsungWasherPlatform {
     this.config = config || {};
     this.name = this.config.name || 'Washer';
 
-    const dir = this.config.certDir || path.join(__dirname, '..', 'python', 'certs');
     this.pyDir = path.join(__dirname, '..', 'python');
+    // Kept outside the plugin folder, so they survive plugin updates.
+    this.dataDir = path.join(api.user.storagePath(), 'samsung-washer-local');
+    const certDir = this.config.certDir || path.join(this.dataDir, 'certs');
     this.opts = {
       host: this.config.host,
-      cert: this.config.cert || path.join(dir, 'client_fullchain.pem'),
-      key: this.config.key || path.join(dir, 'client.key'),
+      certDir,
+      cert: this.config.cert || path.join(certDir, 'client_fullchain.pem'),
+      key: this.config.key || path.join(certDir, 'client.key'),
       port: this.config.port || 0,
-      python: this.config.python || path.join(this.pyDir, 'venv', 'bin', 'python'),
+      python: this.config.python || path.join(this.dataDir, 'venv', 'bin', 'python'),
       allowWrites: !!this.config.allowWrites,
     };
+    this.statsFile = path.join(this.dataDir, 'stats.json');
+    this.stats = this.loadStats();
 
     this.Custom = defineCustom(hap.Characteristic);
     this.accessories = [];
@@ -82,8 +89,10 @@ class SamsungWasherPlatform {
 
     this.api.on('didFinishLaunching', () => {
       this.setupAccessory();
-      this.startSidecar();
       this.startStatusServer();
+      this.ensureSetup()
+        .then(() => this.startSidecar())
+        .catch((e) => this.log.error(`Setup failed: ${e.message}. Fix it and restart Homebridge.`));
     });
     this.api.on('shutdown', () => {
       this.stopSidecar();
@@ -143,6 +152,11 @@ class SamsungWasherPlatform {
     this.svcDrain.getCharacteristic(Characteristic.On)
       .onGet(() => this.drainRunning())
       .onSet((v) => this.onDrainSet(v));
+
+    // Drum clean due (contact sensor: open = clean the drum now; Home can notify)
+    this.svcDrum = svc(Service.ContactSensor, 'drumclean', `${this.name} Drum Clean Due`);
+    this.svcDrum.getCharacteristic(Characteristic.ContactSensorState)
+      .onGet(() => (this.care().due ? 1 : 0));
 
     // Time remaining (valve shows RemainingDuration while running)
     this.svcTime = svc(Service.Valve, 'time', `${this.name} Time Remaining`);
@@ -210,6 +224,157 @@ class SamsungWasherPlatform {
     this.send({ cmd: v ? 'resume' : 'pause' });
   }
 
+  // ---- first-run setup: Python env and certificate ---------------------
+  run(cmd, args, opts) {
+    return new Promise((resolve, reject) => {
+      execFile(cmd, args, Object.assign({ timeout: 600000, maxBuffer: 4 << 20 }, opts || {}),
+        (err, stdout, stderr) => (err ? reject(new Error((stderr || err.message).toString().trim().split('\n').pop()))
+          : resolve(String(stdout).trim())));
+    });
+  }
+
+  /** A Python 3.11+ (smartthings-local needs it): pythonBin, else the usual places and pyenv. */
+  async findPython() {
+    const home = os.homedir();
+    const cands = [];
+    if (this.config.pythonBin) cands.push(this.config.pythonBin);
+    cands.push('python3.13', 'python3.12', 'python3.11',
+      '/opt/homebrew/bin/python3', '/usr/local/bin/python3.13', '/usr/local/bin/python3.12',
+      '/usr/local/bin/python3.11', '/usr/local/bin/python3', '/usr/bin/python3', 'python3');
+    try {
+      const root = path.join(home, '.pyenv', 'versions');
+      for (const v of fs.readdirSync(root).sort().reverse()) cands.push(path.join(root, v, 'bin', 'python3'));
+    } catch { /* no pyenv */ }
+    for (const c of cands) {
+      try {
+        const ok = await this.run(c, ['-c', 'import sys; print(sys.version_info >= (3, 11))'], { timeout: 10000 });
+        if (ok === 'True') return c;
+      } catch { /* not there */ }
+    }
+    throw new Error('no Python 3.11 or newer found (install one, or set "Python 3.11+ to build with")');
+  }
+
+  async ensureSetup() {
+    fs.mkdirSync(this.dataDir, { recursive: true });
+    const check = ['-I', '-c', 'import smartthings_local, cbor2'];
+
+    if (!this.config.python) {
+      let ready = false;
+      try { await this.run(this.opts.python, check, { timeout: 30000 }); ready = true; } catch { /* build it */ }
+      if (!ready) {
+        const py = await this.findPython();
+        const venv = path.join(this.dataDir, 'venv');
+        this.log.info(`First run: building the Python environment with ${py} (a minute or two)…`);
+        await this.run(py, ['-m', 'venv', venv]);
+        await this.run(this.opts.python, ['-m', 'pip', 'install', '--quiet', '--upgrade', 'pip', 'smartthings-local']);
+        await this.run(this.opts.python, check, { timeout: 30000 });
+        this.log.info('Python environment ready.');
+      }
+    }
+
+    if (!fs.existsSync(this.opts.cert) || !fs.existsSync(this.opts.key)) {
+      if (this.config.cert || this.config.key) throw new Error(`certificate not found (${this.opts.cert})`);
+      this.log.info(`First run: creating the self-signed client certificate in ${this.opts.certDir}`);
+      await this.run('bash', [path.join(this.pyDir, 'generate_cert.sh')],
+        { env: Object.assign({}, process.env, { OUT_DIR: this.opts.certDir }) });
+    }
+  }
+
+  // ---- history kept by the plugin (the washer keeps none locally) -------
+  loadStats() {
+    try {
+      const s = JSON.parse(fs.readFileSync(this.statsFile, 'utf8'));
+      if (s && Array.isArray(s.cycles)) return s;
+    } catch { /* first run */ }
+    return { cycles: [], countedSince: Date.now(), month: null };
+  }
+
+  saveStats() {
+    try {
+      fs.mkdirSync(this.dataDir, { recursive: true });
+      fs.writeFileSync(this.statsFile, JSON.stringify(this.stats));
+    } catch (e) {
+      this.log.warn(`Could not save history: ${e.message}`);
+    }
+  }
+
+  /** A cycle ending (running → End) is counted; the month's energy starts from its first reading. */
+  trackStats(prev, s) {
+    let dirty = false;
+    const was = String(prev.state || '').toLowerCase();
+    const now = String(s.state || '').toLowerCase();
+    if ((RUN_STATES.has(was) || was === 'pause') && DONE_STATES.has(now)) {
+      this.stats.cycles.push({ end: Date.now(), course: s.course_name || s.course || '' });
+      this.stats.cycles = this.stats.cycles.slice(-500);
+      dirty = true;
+    }
+    const wh = this.energyWh(s);
+    if (wh != null) {
+      const d = new Date();
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      const m = this.stats.month;
+      if (!m || m.key !== key) {
+        // A new month: from the last reading (whole month) if we were running, else from now.
+        const whole = !!(m && m.lastWh != null);
+        this.stats.month = { key, startWh: whole ? m.lastWh : wh, since: whole ? new Date(d.getFullYear(), d.getMonth(), 1).getTime() : Date.now(), lastWh: wh };
+        dirty = true;
+      } else if (m.lastWh !== wh) {
+        m.lastWh = wh;
+        dirty = true;
+      }
+    }
+    if (dirty) this.saveStats();
+  }
+
+  energyWh(s) {
+    const v = parseFloat(s.energy_wh);
+    if (isNaN(v)) return null;
+    return String(s.energy_unit || 'Wh').toLowerCase() === 'kwh' ? v * 1000 : v;
+  }
+
+  care() {
+    const s = this.state;
+    const since = s.washes_since_drum_clean;
+    const every = s.drum_clean_every;
+    if (since == null || !every) return { due: false };
+    const until = Math.max(0, every - since);
+    return { washesSince: since, every, washesUntil: until, due: until <= 0, lastClean: s.last_drum_clean || null };
+  }
+
+  usage() {
+    const day = 86400000;
+    const today = new Date(); today.setHours(0, 0, 0, 0);
+    const perDay = [0, 0, 0, 0, 0, 0, 0];
+    const counts = {};
+    for (const c of this.stats.cycles) {
+      const i = 6 - Math.floor((today.getTime() + day - 1 - c.end) / day);
+      if (i >= 0 && i <= 6) perDay[i]++;
+      if (c.course && !/drain\/spin/i.test(c.course)) counts[c.course] = (counts[c.course] || 0) + 1;
+    }
+    const most = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
+    return {
+      last7Days: perDay.reduce((a, b) => a + b, 0),
+      perDay,
+      mostUsed: most ? most[0] : null,
+      counted: this.stats.cycles.length,
+      countedSince: this.stats.countedSince,
+    };
+  }
+
+  energy() {
+    const wh = this.energyWh(this.state);
+    const m = this.stats.month;
+    const month = wh != null && m ? Math.max(0, (wh - m.startWh) / 1000) : null;
+    const rate = parseFloat(this.config.energyRate);
+    return {
+      thisMonthKWh: month == null ? null : Math.round(month * 100) / 100,
+      cost: month != null && rate > 0 ? Math.round(month * rate * 10) / 10 : null,
+      currency: this.config.currency || '',
+      monthSince: m ? m.since : null,
+      lifetimeKWh: wh == null ? null : Math.round(wh / 100) / 10,
+    };
+  }
+
   // ---- read-only status (for dashboards; HomeKit hides custom values) ----
   statusJson() {
     const s = this.state;
@@ -234,6 +399,11 @@ class SamsungWasherPlatform {
       rinseCycles: s.rinse_cycles || null,
       drainRunning: this.drainRunning(),
       allowWrites: this.opts.allowWrites,
+      care: this.care(),
+      energy: this.energy(),
+      // The washer's lifetime water counter, read as millilitres (about 39 L a wash here).
+      waterLitres: s.water_total == null ? null : Math.round(s.water_total / 1000),
+      usage: this.usage(),
       services: { drain: `${this.name} Drain/Spin`, running: `${this.name} Running`, done: `${this.name} Done` },
     };
   }
@@ -329,8 +499,11 @@ class SamsungWasherPlatform {
   }
 
   onState(s) {
+    const prev = this.state;
     this.state = s;
     this.stateAt = Date.now();
+    this.trackStats(prev, s);
+    this.svcDrum.updateCharacteristic(hap.Characteristic.ContactSensorState, this.care().due ? 1 : 0);
     const C = hap.Characteristic;
     const sLower = String(s.state || '').toLowerCase();
     const running = RUN_STATES.has(sLower);

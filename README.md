@@ -21,6 +21,8 @@ resource hrefs are read by known path (see `python/washer_bridge.py`).
   drain after a cycle, build it as a HomeKit automation (e.g. when Done opens,
   wait, then turn on Drain/Spin).
 - **Time Remaining** (valve) — remaining duration while running.
+- **Drum Clean Due** (contact sensor) — "open" once the washer asks for a drum
+  clean (its own wash counter), so Home can notify.
 
 The Running service also carries custom read-only characteristics (state,
 course name, progress stage and %, spin level, remaining minutes) for
@@ -30,6 +32,13 @@ HomeKit (and Homebridge UI's API) can't carry the stage, course or progress,
 so the plugin also serves them as read-only JSON at
 `http://<homebridge host>:8582/status` (`statusPort`, 0 turns it off). It
 accepts no commands: Drain/Spin goes through the HomeKit switch.
+
+The status also carries what the SmartThings app shows under Service, as far
+as the washer keeps it locally: washes until the next drum clean and the last
+one, lifetime energy and this month's (counted from install; cost with
+**Electricity rate**), lifetime water, and cycles per day for the last 7 days
+with the most used course (the washer keeps no history locally, so these are
+counted by the plugin from install).
 
 Course codes are shown by name (Table_02: Cotton, Eco 40-60, Daily Wash,
 Drain/Spin, …). Add names for any others under **Course names**.
@@ -47,14 +56,29 @@ Drain/Spin, …). Add names for any others under **Course names**.
 
 ## Install
 
-1. Clone into your Homebridge machine's custom-plugin folder and `cd` in.
-2. Python deps: `python3 -m venv python/venv && python/venv/bin/pip install smartthings-local`
-3. Certificate (once, self-signed, no network, no Samsung account):
-   `./python/generate_cert.sh` — writes `python/certs/client_fullchain.pem` +
-   `client.key`. These are **not** committed; generate your own.
-4. Find your washer's IP (your router's client list; often "Samsung" / `DA_WM…`).
-5. Add the `SamsungWasherLocal` platform to your Homebridge config — **in its
-   own child bridge**, so it can't affect the rest of the bridge.
+It isn't on npm, so Homebridge UI's plugin search won't find it. Install it
+from GitHub in a terminal on the Homebridge machine (Homebridge UI → ⋮ →
+Terminal works too):
+
+```sh
+npm install -g github:anirudh-sai/homebridge-samsung-washer-local
+```
+
+(Add `sudo` if your global npm folder needs it.) Then restart Homebridge: the
+plugin appears under Plugins with its settings. Set the washer's IP address,
+preferably in its own child bridge.
+
+On first start the plugin sets itself up in the Homebridge folder
+(`samsung-washer-local/`), so it survives updates:
+
+- a Python environment with `smartthings-local`, built with the newest Python
+  3.11+ it finds (PATH, Homebrew, pyenv; or set **Python 3.11+ to build with**);
+- the self-signed client certificate (no network, no Samsung account).
+
+To update, run the same `npm install -g` command and restart Homebridge.
+
+Find the washer's IP in your router's client list (often "Samsung" or
+`DA_WM…`); a DHCP reservation keeps it from changing.
 
 ## Setup (child bridge) example
 

@@ -31,12 +31,12 @@
       "certDir": {
         "title": "Certificate directory",
         "type": "string",
-        "description": "Folder with client_fullchain.pem and client.key. Defaults to the plugin's python/certs."
+        "description": "Optional. Default: created on first start in the Homebridge folder (samsung-washer-local/certs)."
       },
       "python": {
         "title": "Python executable",
         "type": "string",
-        "description": "Defaults to the plugin's bundled venv."
+        "description": "Optional: an existing Python with smartthings-local installed. Leave empty to let the plugin set one up."
       },
       "idleInterval": {
         "title": "Idle poll interval (s)",
@@ -77,6 +77,21 @@
         "type": "integer",
         "default": 8582,
         "description": "Serves a read-only JSON status (cycle, stage, time left, course) at http://<homebridge host>:<port>/status, for dashboards such as a Stream Deck panel. HomeKit can't carry these values."
+      },
+      "energyRate": {
+        "title": "Electricity rate (per kWh)",
+        "type": "number",
+        "description": "Optional: shows this month's energy cost (e.g. 7.8)."
+      },
+      "currency": {
+        "title": "Currency symbol",
+        "type": "string",
+        "default": "₹"
+      },
+      "pythonBin": {
+        "title": "Python 3.11+ to build with",
+        "type": "string",
+        "description": "Optional. On first start the plugin builds its own Python environment in the Homebridge folder, using the newest Python 3.11+ it finds (also under pyenv)."
       }
     }
   }
