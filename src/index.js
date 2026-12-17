@@ -124,6 +124,12 @@ class SamsungWasherPlatform {
       let s = acc.getServiceById(type, subtype);
       if (!s) s = acc.addService(type, displayName, subtype);
       else s.setCharacteristic(Characteristic.Name, displayName);
+      // Home names a second service of an accessory from ConfiguredName ("Switch 2"
+      // without it). Set once, so a rename in Home is kept.
+      if (!s.testCharacteristic(Characteristic.ConfiguredName)) {
+        s.addOptionalCharacteristic(Characteristic.ConfiguredName);
+        s.setCharacteristic(Characteristic.ConfiguredName, displayName);
+      }
       return s;
     };
 
